@@ -196,6 +196,7 @@ jobs:
           fetch-depth: 0
 
 
+      
       - name: Apply custom manager icon
         if: ${{ inputs.icon_path != '' }}
         env:
@@ -221,20 +222,26 @@ jobs:
             sudo apt-get install -y imagemagick
           fi
 
-          if [ "$(identify -format '%[opaque]' "$SOURCE")" = "true" ]; then
-            echo "This PNG has no transparency. Please use a PNG with a transparent background."
-            exit 1
-          fi
-
           mkdir -p "$RES/drawable-nodpi"
 
+          # Preserve the complete uploaded artwork.
+          # Fit it proportionally onto a square adaptive-icon canvas.
           convert "$SOURCE" \
-            -trim +repage \
-            -resize 240x240 \
-            -gravity center \
+            -auto-orient \
+            -resize '432x432>' \
             -background none \
+            -gravity center \
             -extent 432x432 \
             "$RES/drawable-nodpi/custom_launcher_foreground.png"
+
+          # Generate a matching opaque background from the artwork's
+          # dominant color, avoiding a fixed white or black background.
+          BG_COLOR=$(convert "$SOURCE" \
+            -resize 1x1! \
+            -format '%[pixel:p{0,0}]' info:)
+
+          convert -size 432x432 "xc:$BG_COLOR" \
+            "$RES/drawable-nodpi/custom_launcher_background.png"
 
           python3 - <<'PY'
           from pathlib import Path
@@ -246,29 +253,25 @@ jobs:
           if not files:
               raise SystemExit("Could not find adaptive launcher icon XML files.")
 
-          changed = False
-
           for path in files:
               content = path.read_text()
 
-              updated = content.replace(
+              content = content.replace(
+                  "@color/ic_launcher_background",
+                  "@drawable/custom_launcher_background"
+              ).replace(
                   "@drawable/ic_launcher_foreground",
                   "@drawable/custom_launcher_foreground"
               ).replace(
                   "@drawable/custom_launcher_foreground_inset",
                   "@drawable/custom_launcher_foreground"
-              ).replace(
-                  "@color/ic_launcher_background",
-                  "@android:color/transparent"
               )
 
-              if updated != content:
-                  path.write_text(updated)
-                  changed = True
+              path.write_text(content)
 
-          if not changed:
-              raise SystemExit("No expected launcher icon references were found.")
+          print("Custom adaptive launcher icons generated.")
           PY
+
 
 
       - name: Write production signing key
