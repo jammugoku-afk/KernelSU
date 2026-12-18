@@ -233,7 +233,7 @@ jobs:
               content = path.read_text()
               updated = content.replace(
                   "@drawable/ic_launcher_foreground",
-                  "@drawable/custom_launcher_foreground"
+                  "@drawable/custom_launcher_foreground_inset"
               ).replace(
                   "@drawable/ic_launcher_monochrome",
                   "@drawable/custom_launcher_monochrome"
