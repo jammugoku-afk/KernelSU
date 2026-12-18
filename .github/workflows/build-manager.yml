@@ -4,39 +4,70 @@ on:
   push:
     branches: [ "main", "dev", "ci", "master" ]
     paths:
-      - '.github/workflows/build-manager.yml'
-      - '.github/workflows/build-lkm.yml'
-      - '.github/workflows/ddk-lkm.yml'
-      - '.github/workflows/ksud.yml'
-      - '.github/workflows/ksud-extra.yml'
-      - '.github/workflows/ksuinit.yml'
-      - '.github/scripts/setup-rust-build.sh'
-      - '.github/riscv64-cargo.toml'
-      - 'repack_apk.py'
+      - '.github/workflows/**'
       - 'manager/**'
       - 'kernel/**'
       - 'userspace/**'
+      - 'repack_apk.py'
       - 'Cargo.lock'
       - 'Cargo.toml'
+
   pull_request:
     branches: [ "main", "dev" ]
     paths:
-      - '.github/workflows/build-manager.yml'
-      - '.github/workflows/build-lkm.yml'
-      - '.github/workflows/ddk-lkm.yml'
-      - '.github/workflows/ksud.yml'
-      - '.github/workflows/ksud-extra.yml'
-      - '.github/workflows/ksuinit.yml'
-      - '.github/scripts/setup-rust-build.sh'
-      - '.github/riscv64-cargo.toml'
-      - 'repack_apk.py'
+      - '.github/workflows/**'
       - 'manager/**'
       - 'kernel/**'
       - 'userspace/**'
+      - 'repack_apk.py'
       - 'Cargo.lock'
       - 'Cargo.toml'
+
   workflow_call:
+    inputs:
+      package_name:
+        required: false
+        type: string
+        default: ''
+      manager_name:
+        required: false
+        type: string
+        default: ''
+      icon_path:
+        required: false
+        type: string
+        default: ''
+      expected_size:
+        required: false
+        type: string
+        default: ''
+      expected_hash:
+        required: false
+        type: string
+        default: ''
+
   workflow_dispatch:
+    inputs:
+      package_name:
+        description: 'Manager package name'
+        required: true
+        type: string
+      manager_name:
+        description: 'Manager display name'
+        required: true
+        type: string
+      icon_path:
+        description: 'PNG icon path inside repository'
+        required: true
+        type: string
+      expected_size:
+        description: 'Expected certificate size (hex)'
+        required: true
+        type: string
+      expected_hash:
+        description: 'Expected certificate SHA-256 hash'
+        required: true
+        type: string
 
 jobs:
   generate-key:
