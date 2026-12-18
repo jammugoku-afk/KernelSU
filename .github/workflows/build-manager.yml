@@ -197,6 +197,7 @@ jobs:
 
 
       
+      
       - name: Apply custom manager icon
         if: ${{ inputs.icon_path != '' }}
         env:
@@ -217,60 +218,81 @@ jobs:
             exit 1
           fi
 
-          if ! command -v convert >/dev/null 2>&1; then
+          if ! command -v convert >/dev/null 2>&1 || ! command -v identify >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y imagemagick
           fi
 
-          mkdir -p "$RES/drawable-nodpi"
+          mkdir -p "$RES/drawable-nodpi" "$RES/mipmap-anydpi"
 
-          # Preserve the complete uploaded artwork.
-          # Fit it proportionally onto a square adaptive-icon canvas.
+          CHANNELS=$(identify -format '%[channels]' "$SOURCE")
+
+          # Prepare the foreground artwork.
+          if [[ "$CHANNELS" == *a* ]]; then
+            # Remove only transparent outer margins.
+            convert "$SOURCE" \
+              -auto-orient \
+              -channel RGBA \
+              -trim +repage \
+              +channel \
+              -resize '264x264' \
+              -gravity center \
+              -background none \
+              -extent 432x432 \
+              "$RES/drawable-nodpi/custom_launcher_foreground.png"
+          else
+            # Keep complete opaque artwork without distortion.
+            convert "$SOURCE" \
+              -auto-orient \
+              -resize '432x432' \
+              -gravity center \
+              -background none \
+              -extent 432x432 \
+              "$RES/drawable-nodpi/custom_launcher_foreground.png"
+          fi
+
+          # Create a soft background using the uploaded artwork's own colors.
           convert "$SOURCE" \
             -auto-orient \
-            -resize '432x432>' \
-            -background none \
+            -resize '432x432^' \
             -gravity center \
             -extent 432x432 \
-            "$RES/drawable-nodpi/custom_launcher_foreground.png"
-
-          # Generate a matching opaque background from the artwork's
-          # dominant color, avoiding a fixed white or black background.
-          BG_COLOR=$(convert "$SOURCE" \
-            -resize 1x1! \
-            -format '%[pixel:p{0,0}]' info:)
-
-          convert -size 432x432 "xc:$BG_COLOR" \
+            -blur 0x35 \
             "$RES/drawable-nodpi/custom_launcher_background.png"
 
-          python3 - <<'PY'
-          from pathlib import Path
+          # Create adaptive launcher icon.
+          cat > "$RES/mipmap-anydpi/ic_launcher.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/custom_launcher_background" />
+              <foreground android:drawable="@drawable/custom_launcher_foreground" />
+          </adaptive-icon>
+          XML
 
-          res = Path("app/src/main/res")
+          # Generate legacy launcher icons for available screen densities.
+          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            DIR="$RES/mipmap-$density"
+            [ -d "$DIR" ] || continue
 
-          files = list(res.glob("mipmap-anydpi*/ic_launcher*.xml"))
+            case "$density" in
+              mdpi) SIZE=48 ;;
+              hdpi) SIZE=72 ;;
+              xhdpi) SIZE=96 ;;
+              xxhdpi) SIZE=144 ;;
+              xxxhdpi) SIZE=192 ;;
+            esac
 
-          if not files:
-              raise SystemExit("Could not find adaptive launcher icon XML files.")
+            convert "$SOURCE" \
+              -auto-orient \
+              -resize "${SIZE}x${SIZE}" \
+              -gravity center \
+              -background none \
+              -extent "${SIZE}x${SIZE}" \
+              "$DIR/ic_launcher.png"
+          done
 
-          for path in files:
-              content = path.read_text()
+          echo "Custom manager icon generated."
 
-              content = content.replace(
-                  "@color/ic_launcher_background",
-                  "@drawable/custom_launcher_background"
-              ).replace(
-                  "@drawable/ic_launcher_foreground",
-                  "@drawable/custom_launcher_foreground"
-              ).replace(
-                  "@drawable/custom_launcher_foreground_inset",
-                  "@drawable/custom_launcher_foreground"
-              )
-
-              path.write_text(content)
-
-          print("Custom adaptive launcher icons generated.")
-          PY
 
 
 
