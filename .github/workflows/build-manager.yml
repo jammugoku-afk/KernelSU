@@ -195,12 +195,16 @@ jobs:
         with:
           fetch-depth: 0
 
+
       - name: Apply custom manager icon
         if: ${{ inputs.icon_path != '' }}
         env:
           ICON_PATH: ${{ inputs.icon_path }}
         run: |
+          set -e
+
           SOURCE="$GITHUB_WORKSPACE/$ICON_PATH"
+          RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
 
           if [ ! -f "$SOURCE" ]; then
             echo "Icon file not found: $ICON_PATH"
@@ -212,16 +216,31 @@ jobs:
             exit 1
           fi
 
-          RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
+
+          if [ "$(identify -format '%[opaque]' "$SOURCE")" = "true" ]; then
+            echo "This PNG has no transparency. Please use a PNG with a transparent background."
+            exit 1
+          fi
+
           mkdir -p "$RES/drawable-nodpi"
 
-          cp "$SOURCE" "$RES/drawable-nodpi/custom_launcher_foreground.png"
-          cp "$SOURCE" "$RES/drawable-nodpi/custom_launcher_monochrome.png"
+          convert "$SOURCE" \
+            -trim +repage \
+            -resize 240x240 \
+            -gravity center \
+            -background none \
+            -extent 432x432 \
+            "$RES/drawable-nodpi/custom_launcher_foreground.png"
 
           python3 - <<'PY'
           from pathlib import Path
 
           res = Path("app/src/main/res")
+
           files = list(res.glob("mipmap-anydpi*/ic_launcher*.xml"))
 
           if not files:
@@ -231,12 +250,16 @@ jobs:
 
           for path in files:
               content = path.read_text()
+
               updated = content.replace(
                   "@drawable/ic_launcher_foreground",
-                  "@drawable/custom_launcher_foreground_inset"
+                  "@drawable/custom_launcher_foreground"
               ).replace(
-                  "@drawable/ic_launcher_monochrome",
-                  "@drawable/custom_launcher_monochrome"
+                  "@drawable/custom_launcher_foreground_inset",
+                  "@drawable/custom_launcher_foreground"
+              ).replace(
+                  "@color/ic_launcher_background",
+                  "@android:color/transparent"
               )
 
               if updated != content:
@@ -244,8 +267,9 @@ jobs:
                   changed = True
 
           if not changed:
-              raise SystemExit("Could not find the expected launcher icon references.")
+              raise SystemExit("No expected launcher icon references were found.")
           PY
+
 
       - name: Write production signing key
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') || github.ref_type == 'tag' }}
