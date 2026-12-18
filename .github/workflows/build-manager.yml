@@ -41,21 +41,35 @@ on:
   workflow_dispatch:
     inputs:
       package_name:
-        description: 'Your KernelSU Manager package name'
+        description: 'Manager package name'
+        required: true
+        type: string
+      manager_name:
+        description: 'Manager app display name'
+        required: true
+        type: string
+      icon_path:
+        description: 'Repository path to your PNG icon'
         required: true
         type: string
       expected_size:
-        description: 'Your signing certificate size (hex)'
+        description: 'Expected signing certificate size (hex)'
         required: true
         type: string
       expected_hash:
-        description: 'Your signing certificate SHA-256 hash'
+        description: 'Expected signing certificate SHA-256 hash'
         required: true
         type: string
 
   workflow_call:
     inputs:
       package_name:
+        required: false
+        type: string
+      manager_name:
+        required: false
+        type: string
+      icon_path:
         required: false
         type: string
       expected_size:
@@ -82,8 +96,8 @@ jobs:
         run: |
           KEYSTORE_PASSWORD=$(openssl rand -hex 32)
           KEY_PASSWORD=$(openssl rand -hex 32)
-          echo "keystore_password=$KEYSTORE_PASSWORD" >> $GITHUB_OUTPUT
-          echo "key_password=$KEY_PASSWORD" >> $GITHUB_OUTPUT
+          echo "keystore_password=$KEYSTORE_PASSWORD" >> "$GITHUB_OUTPUT"
+          echo "key_password=$KEY_PASSWORD" >> "$GITHUB_OUTPUT"
 
           keytool -genkeypair \
             -alias pr-key \
@@ -95,7 +109,7 @@ jobs:
             -storetype JKS \
             -keystore pr-key.jks
 
-          echo "keystore=$(base64 -w 0 pr-key.jks)" >> $GITHUB_OUTPUT
+          echo "keystore=$(base64 -w 0 pr-key.jks)" >> "$GITHUB_OUTPUT"
 
       - name: Extract certificate hash and size
         if: github.event_name == 'pull_request'
@@ -111,10 +125,10 @@ jobs:
 
           SIZE_DEC=$(stat -c%s pr-cert.der)
           SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
-          echo "expected_size=$SIZE_HEX" >> $GITHUB_OUTPUT
+          echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
 
           HASH=$(sha256sum pr-cert.der | awk '{print $1}')
-          echo "expected_hash=$HASH" >> $GITHUB_OUTPUT
+          echo "expected_hash=$HASH" >> "$GITHUB_OUTPUT"
 
           echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
           echo "Certificate hash: $HASH"
@@ -181,17 +195,75 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Write key
-        if: ${{ (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+      - name: Apply custom manager icon
+        if: ${{ inputs.icon_path != '' }}
+        env:
+          ICON_PATH: ${{ inputs.icon_path }}
         run: |
-          if [ ! -z "${{ secrets.KEYSTORE }}" ]; then
+          SOURCE="$GITHUB_WORKSPACE/$ICON_PATH"
+
+          if [ ! -f "$SOURCE" ]; then
+            echo "Icon file not found: $ICON_PATH"
+            exit 1
+          fi
+
+          if [ "$(file --brief --mime-type "$SOURCE")" != "image/png" ]; then
+            echo "The icon must be a PNG file."
+            exit 1
+          fi
+
+          RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
+          mkdir -p "$RES/drawable-nodpi"
+
+          cp "$SOURCE" "$RES/drawable-nodpi/custom_launcher_foreground.png"
+          cp "$SOURCE" "$RES/drawable-nodpi/custom_launcher_monochrome.png"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          res = Path("app/src/main/res")
+          files = list(res.glob("mipmap-anydpi*/ic_launcher*.xml"))
+
+          if not files:
+              raise SystemExit("Could not find adaptive launcher icon XML files.")
+
+          changed = False
+
+          for path in files:
+              content = path.read_text()
+              updated = content.replace(
+                  "@drawable/ic_launcher_foreground",
+                  "@drawable/custom_launcher_foreground"
+              ).replace(
+                  "@drawable/ic_launcher_monochrome",
+                  "@drawable/custom_launcher_monochrome"
+              )
+
+              if updated != content:
+                  path.write_text(updated)
+                  changed = True
+
+          if not changed:
+              raise SystemExit("Could not find the expected launcher icon references.")
+          PY
+
+      - name: Write production signing key
+        if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') || github.ref_type == 'tag' }}
+        env:
+          PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
+          PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          PROD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$PROD_KEYSTORE" ]; then
             {
-              echo KEYSTORE_PASSWORD='${{ secrets.KEYSTORE_PASSWORD }}'
-              echo KEY_ALIAS='${{ secrets.KEY_ALIAS }}'
-              echo KEY_PASSWORD='${{ secrets.KEY_PASSWORD }}'
-              echo KEYSTORE_FILE='key.jks'
+              echo "KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$PROD_KEY_ALIAS"
+              echo "KEY_PASSWORD=$PROD_KEY_PASSWORD"
+              echo "KEYSTORE_FILE=key.jks"
             } >> gradle.properties
-            echo "${{ secrets.KEYSTORE }}" | base64 -d > key.jks
+
+            echo "$PROD_KEYSTORE" | base64 -d > key.jks
           fi
 
       - name: Write PR key
@@ -203,10 +275,10 @@ jobs:
         run: |
           echo "$PR_KEYSTORE" | base64 -d > pr-key.jks
           {
-            echo KEYSTORE_PASSWORD="$PR_KEYSTORE_PASSWORD"
-            echo KEY_ALIAS='pr-key'
-            echo KEY_PASSWORD="$PR_KEY_PASSWORD"
-            echo KEYSTORE_FILE='pr-key.jks'
+            echo "KEYSTORE_PASSWORD=$PR_KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=pr-key"
+            echo "KEY_PASSWORD=$PR_KEY_PASSWORD"
+            echo "KEYSTORE_FILE=pr-key.jks"
           } >> gradle.properties
 
       - name: Setup Java
@@ -221,17 +293,26 @@ jobs:
       - name: Build with Gradle
         env:
           MANAGER_PACKAGE_NAME: ${{ inputs.package_name }}
+          MANAGER_NAME: ${{ inputs.manager_name }}
         run: |
+          GRADLE_ARGS=()
+
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            ./gradlew clean assembleRelease -PIS_PR_BUILD=true
-          elif [ -n "$MANAGER_PACKAGE_NAME" ]; then
-            ./gradlew clean assembleRelease "-PKSU_PACKAGE_NAME=$MANAGER_PACKAGE_NAME"
+            GRADLE_ARGS+=("-PIS_PR_BUILD=true")
           else
-            ./gradlew clean assembleRelease
+            if [ -n "$MANAGER_PACKAGE_NAME" ]; then
+              GRADLE_ARGS+=("-PKSU_PACKAGE_NAME=$MANAGER_PACKAGE_NAME")
+            fi
+
+            if [ -n "$MANAGER_NAME" ]; then
+              GRADLE_ARGS+=("-PKSU_NAME=$MANAGER_NAME")
+            fi
           fi
 
+          ./gradlew clean assembleRelease "${GRADLE_ARGS[@]}"
+
       - name: Upload build artifact
-        if: ${{ github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         uses: actions/upload-artifact@v7
         with:
           name: manager-gradle
@@ -258,10 +339,10 @@ jobs:
       - name: Setup need_upload
         id: need_upload
         run: |
-          if [ ! -z "${{ secrets.BOT_TOKEN }}" ]; then
-            echo "UPLOAD=true" >> $GITHUB_OUTPUT
+          if [ -n "${{ secrets.BOT_TOKEN }}" ]; then
+            echo "UPLOAD=true" >> "$GITHUB_OUTPUT"
           else
-            echo "UPLOAD=false" >> $GITHUB_OUTPUT
+            echo "UPLOAD=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download gradle manager artifact
@@ -312,7 +393,7 @@ jobs:
           cp -f "$RISCV64_KSUD" target/riscv64-linux-android/release/ksud
 
       - name: Prepare signing inputs
-        if: ${{ github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         env:
           PR_KEYSTORE: ${{ needs.generate-key.outputs.keystore }}
           PR_KEYSTORE_PASSWORD: ${{ needs.generate-key.outputs.keystore_password }}
@@ -324,21 +405,21 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "$PR_KEYSTORE" | base64 -d > pr-key.jks
-            echo "SIGN_KEYSTORE_FILE=pr-key.jks" >> $GITHUB_ENV
-            echo "SIGN_KEY_ALIAS=pr-key" >> $GITHUB_ENV
-            echo "SIGN_KEYSTORE_PASSWORD=$PR_KEYSTORE_PASSWORD" >> $GITHUB_ENV
-            echo "SIGN_KEY_PASSWORD=$PR_KEY_PASSWORD" >> $GITHUB_ENV
+            echo "SIGN_KEYSTORE_FILE=pr-key.jks" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_ALIAS=pr-key" >> "$GITHUB_ENV"
+            echo "SIGN_KEYSTORE_PASSWORD=$PR_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_PASSWORD=$PR_KEY_PASSWORD" >> "$GITHUB_ENV"
           else
             test -n "$PROD_KEYSTORE"
             echo "$PROD_KEYSTORE" | base64 -d > key.jks
-            echo "SIGN_KEYSTORE_FILE=key.jks" >> $GITHUB_ENV
-            echo "SIGN_KEY_ALIAS=$PROD_KEY_ALIAS" >> $GITHUB_ENV
-            echo "SIGN_KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD" >> $GITHUB_ENV
-            echo "SIGN_KEY_PASSWORD=$PROD_KEY_PASSWORD" >> $GITHUB_ENV
+            echo "SIGN_KEYSTORE_FILE=key.jks" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_ALIAS=$PROD_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "SIGN_KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_PASSWORD=$PROD_KEY_PASSWORD" >> "$GITHUB_ENV"
           fi
 
       - name: Repack and resign
-        if: ${{ github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         run: |
           python3 repack_apk.py repack \
             -b release \
@@ -353,7 +434,7 @@ jobs:
             --strip
 
       - name: Upload build artifact
-        if: ${{ github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         uses: actions/upload-artifact@v7
         with:
           name: manager
@@ -370,10 +451,9 @@ jobs:
           TITLE: Manager
           BRANCH: ${{ github.ref_name }}
         run: |
-          if [ ! -z "${{ secrets.BOT_TOKEN }}" ]; then
+          if [ -n "${{ secrets.BOT_TOKEN }}" ]; then
             export VERSION=$(git rev-list --count HEAD)
             APK=$(find ./dist -name "*.apk")
             pip3 install telethon
             python3 $GITHUB_WORKSPACE/scripts/ksubot.py $APK
           fi
-
