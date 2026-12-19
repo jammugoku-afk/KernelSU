@@ -98,7 +98,6 @@ jobs:
           KEY_PASSWORD=$(openssl rand -hex 32)
           echo "keystore_password=$KEYSTORE_PASSWORD" >> "$GITHUB_OUTPUT"
           echo "key_password=$KEY_PASSWORD" >> "$GITHUB_OUTPUT"
-
           keytool -genkeypair \
             -alias pr-key \
             -keyalg RSA -keysize 2048 \
@@ -108,9 +107,7 @@ jobs:
             -dname "CN=KernelSU PR Build" \
             -storetype JKS \
             -keystore pr-key.jks
-
           echo "keystore=$(base64 -w 0 pr-key.jks)" >> "$GITHUB_OUTPUT"
-
       - name: Extract certificate hash and size
         if: github.event_name == 'pull_request'
         id: extract
@@ -122,17 +119,13 @@ jobs:
             -keystore pr-key.jks \
             -storepass "$STORE_PASS" \
             -file pr-cert.der
-
           SIZE_DEC=$(stat -c%s pr-cert.der)
           SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
           echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
-
           HASH=$(sha256sum pr-cert.der | awk '{print $1}')
           echo "expected_hash=$HASH" >> "$GITHUB_OUTPUT"
-
           echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
           echo "Certificate hash: $HASH"
-
   build-lkm:
     needs: generate-key
     uses: ./.github/workflows/build-lkm.yml
@@ -195,58 +188,90 @@ jobs:
         with:
           fetch-depth: 0
 
+
+      
+      
       - name: Apply custom manager icon
         if: ${{ inputs.icon_path != '' }}
         env:
           ICON_PATH: ${{ inputs.icon_path }}
         run: |
+          set -e
           SOURCE="$GITHUB_WORKSPACE/$ICON_PATH"
-
+          RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
           if [ ! -f "$SOURCE" ]; then
             echo "Icon file not found: $ICON_PATH"
             exit 1
           fi
-
           if [ "$(file --brief --mime-type "$SOURCE")" != "image/png" ]; then
             echo "The icon must be a PNG file."
             exit 1
           fi
-
-          RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
-          mkdir -p "$RES/drawable-nodpi"
-
-          cp "$SOURCE" "$RES/drawable-nodpi/custom_launcher_foreground.png"
-          cp "$SOURCE" "$RES/drawable-nodpi/custom_launcher_monochrome.png"
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          res = Path("app/src/main/res")
-          files = list(res.glob("mipmap-anydpi*/ic_launcher*.xml"))
-
-          if not files:
-              raise SystemExit("Could not find adaptive launcher icon XML files.")
-
-          changed = False
-
-          for path in files:
-              content = path.read_text()
-              updated = content.replace(
-                  "@drawable/ic_launcher_foreground",
-                  "@drawable/custom_launcher_foreground"
-              ).replace(
-                  "@drawable/ic_launcher_monochrome",
-                  "@drawable/custom_launcher_monochrome"
-              )
-
-              if updated != content:
-                  path.write_text(updated)
-                  changed = True
-
-          if not changed:
-              raise SystemExit("Could not find the expected launcher icon references.")
-          PY
-
+          if ! command -v convert >/dev/null 2>&1 || ! command -v identify >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
+          mkdir -p "$RES/drawable-nodpi" "$RES/mipmap-anydpi"
+          CHANNELS=$(identify -format '%[channels]' "$SOURCE")
+          # Prepare the foreground artwork.
+          if [[ "$CHANNELS" == *a* ]]; then
+            # Remove only transparent outer margins.
+            convert "$SOURCE" \
+              -auto-orient \
+              -channel RGBA \
+              -trim +repage \
+              +channel \
+              -resize '264x264' \
+              -gravity center \
+              -background none \
+              -extent 432x432 \
+              "$RES/drawable-nodpi/custom_launcher_foreground.png"
+          else
+            # Keep complete opaque artwork without distortion.
+            convert "$SOURCE" \
+              -auto-orient \
+              -resize '432x432' \
+              -gravity center \
+              -background none \
+              -extent 432x432 \
+              "$RES/drawable-nodpi/custom_launcher_foreground.png"
+          fi
+          # Create a soft background using the uploaded artwork's own colors.
+          convert "$SOURCE" \
+            -auto-orient \
+            -resize '432x432^' \
+            -gravity center \
+            -extent 432x432 \
+            -blur 0x35 \
+            "$RES/drawable-nodpi/custom_launcher_background.png"
+          # Create adaptive launcher icon.
+          cat > "$RES/mipmap-anydpi/ic_launcher.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/custom_launcher_background" />
+              <foreground android:drawable="@drawable/custom_launcher_foreground" />
+          </adaptive-icon>
+          XML
+          # Generate legacy launcher icons for available screen densities.
+          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            DIR="$RES/mipmap-$density"
+            [ -d "$DIR" ] || continue
+            case "$density" in
+              mdpi) SIZE=48 ;;
+              hdpi) SIZE=72 ;;
+              xhdpi) SIZE=96 ;;
+              xxhdpi) SIZE=144 ;;
+              xxxhdpi) SIZE=192 ;;
+            esac
+            convert "$SOURCE" \
+              -auto-orient \
+              -resize "${SIZE}x${SIZE}" \
+              -gravity center \
+              -background none \
+              -extent "${SIZE}x${SIZE}" \
+              "$DIR/ic_launcher.png"
+          done
+          echo "Custom manager icon generated."
       - name: Write production signing key
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') || github.ref_type == 'tag' }}
         env:
@@ -262,10 +287,8 @@ jobs:
               echo "KEY_PASSWORD=$PROD_KEY_PASSWORD"
               echo "KEYSTORE_FILE=key.jks"
             } >> gradle.properties
-
             echo "$PROD_KEYSTORE" | base64 -d > key.jks
           fi
-
       - name: Write PR key
         if: github.event_name == 'pull_request'
         env:
@@ -280,7 +303,6 @@ jobs:
             echo "KEY_PASSWORD=$PR_KEY_PASSWORD"
             echo "KEYSTORE_FILE=pr-key.jks"
           } >> gradle.properties
-
       - name: Setup Java
         uses: actions/setup-java@v6
         with:
@@ -296,21 +318,17 @@ jobs:
           MANAGER_NAME: ${{ inputs.manager_name }}
         run: |
           GRADLE_ARGS=()
-
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             GRADLE_ARGS+=("-PIS_PR_BUILD=true")
           else
             if [ -n "$MANAGER_PACKAGE_NAME" ]; then
               GRADLE_ARGS+=("-PKSU_PACKAGE_NAME=$MANAGER_PACKAGE_NAME")
             fi
-
             if [ -n "$MANAGER_NAME" ]; then
               GRADLE_ARGS+=("-PKSU_NAME=$MANAGER_NAME")
             fi
           fi
-
           ./gradlew clean assembleRelease "${GRADLE_ARGS[@]}"
-
       - name: Upload build artifact
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         uses: actions/upload-artifact@v7
@@ -344,7 +362,6 @@ jobs:
           else
             echo "UPLOAD=false" >> "$GITHUB_OUTPUT"
           fi
-
       - name: Download gradle manager artifact
         uses: actions/download-artifact@v8
         with:
@@ -375,23 +392,18 @@ jobs:
           APK=$(find artifacts/manager-gradle -type f -name "*.apk" | head -n 1)
           test -n "$APK"
           cp -f "$APK" manager/app/build/outputs/apk/release/
-
           mkdir -p target/aarch64-linux-android/release
           mkdir -p target/x86_64-linux-android/release
           mkdir -p target/riscv64-linux-android/release
-
           ARM64_KSUD=$(find artifacts/ksud-aarch64-linux-android -type f -name ksud | head -n 1)
           X86_64_KSUD=$(find artifacts/ksud-x86_64-linux-android -type f -name ksud | head -n 1)
           RISCV64_KSUD=$(find artifacts/ksud-riscv64-linux-android -type f -name ksud | head -n 1)
-
           test -n "$ARM64_KSUD"
           test -n "$X86_64_KSUD"
           test -n "$RISCV64_KSUD"
-
           cp -f "$ARM64_KSUD" target/aarch64-linux-android/release/ksud
           cp -f "$X86_64_KSUD" target/x86_64-linux-android/release/ksud
           cp -f "$RISCV64_KSUD" target/riscv64-linux-android/release/ksud
-
       - name: Prepare signing inputs
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         env:
@@ -417,7 +429,6 @@ jobs:
             echo "SIGN_KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "SIGN_KEY_PASSWORD=$PROD_KEY_PASSWORD" >> "$GITHUB_ENV"
           fi
-
       - name: Repack and resign
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         run: |
@@ -432,7 +443,6 @@ jobs:
             -P "$SIGN_KEYSTORE_PASSWORD" \
             -S "$SIGN_KEY_PASSWORD" \
             --strip
-
       - name: Upload build artifact
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         uses: actions/upload-artifact@v7
