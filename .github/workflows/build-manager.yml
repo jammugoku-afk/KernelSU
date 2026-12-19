@@ -80,22 +80,25 @@ on:
         type: string
 
 jobs:
+  
   generate-key:
     runs-on: ubuntu-latest
     outputs:
-      expected_size: ${{ steps.extract.outputs.expected_size }}
-      expected_hash: ${{ steps.extract.outputs.expected_hash }}
+      expected_size: ${{ github.event_name == 'pull_request' && steps.extract_pr.outputs.expected_size || steps.extract_prod.outputs.expected_size }}
+      expected_hash: ${{ github.event_name == 'pull_request' && steps.extract_pr.outputs.expected_hash || steps.extract_prod.outputs.expected_hash }}
       keystore: ${{ steps.gen.outputs.keystore }}
       keystore_password: ${{ steps.gen.outputs.keystore_password }}
       key_password: ${{ steps.gen.outputs.key_password }}
 
     steps:
+      # Temporary signing key for pull requests
       - name: Generate temporary keystore
         if: github.event_name == 'pull_request'
         id: gen
         run: |
           KEYSTORE_PASSWORD=$(openssl rand -hex 32)
           KEY_PASSWORD=$(openssl rand -hex 32)
+
           echo "keystore_password=$KEYSTORE_PASSWORD" >> "$GITHUB_OUTPUT"
           echo "key_password=$KEY_PASSWORD" >> "$GITHUB_OUTPUT"
 
@@ -111,9 +114,9 @@ jobs:
 
           echo "keystore=$(base64 -w 0 pr-key.jks)" >> "$GITHUB_OUTPUT"
 
-      - name: Extract certificate hash and size
+      - name: Extract PR certificate details
         if: github.event_name == 'pull_request'
-        id: extract
+        id: extract_pr
         env:
           STORE_PASS: ${{ steps.gen.outputs.keystore_password }}
         run: |
@@ -125,13 +128,44 @@ jobs:
 
           SIZE_DEC=$(stat -c%s pr-cert.der)
           SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
-          echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
-
           HASH=$(sha256sum pr-cert.der | awk '{print $1}')
+
+          echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
           echo "expected_hash=$HASH" >> "$GITHUB_OUTPUT"
 
-          echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
-          echo "Certificate hash: $HASH"
+      # Production certificate for normal builds
+      - name: Extract production certificate details
+        if: github.event_name != 'pull_request'
+        id: extract_prod
+        env:
+          PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
+          PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -e
+
+          test -n "$PROD_KEYSTORE"
+          test -n "$PROD_KEYSTORE_PASSWORD"
+          test -n "$PROD_KEY_ALIAS"
+
+          echo "$PROD_KEYSTORE" | base64 -d > production-key.jks
+
+          keytool -exportcert \
+            -alias "$PROD_KEY_ALIAS" \
+            -keystore production-key.jks \
+            -storepass "$PROD_KEYSTORE_PASSWORD" \
+            -file production-cert.der
+
+          SIZE_DEC=$(stat -c%s production-cert.der)
+          SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
+          HASH=$(sha256sum production-cert.der | awk '{print $1}')
+
+          echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
+          echo "expected_hash=$HASH" >> "$GITHUB_OUTPUT"
+
+          echo "Production certificate size: $SIZE_HEX"
+          echo "Production certificate hash: $HASH"
+
 
   build-lkm:
     needs: generate-key
