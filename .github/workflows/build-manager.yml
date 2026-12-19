@@ -1,4 +1,3 @@
-
 name: Build Manager
 
 on:
@@ -195,9 +194,6 @@ jobs:
         with:
           fetch-depth: 0
 
-
-      
-      
       - name: Apply custom manager icon
         if: ${{ inputs.icon_path != '' }}
         env:
@@ -219,39 +215,37 @@ jobs:
             sudo apt-get install -y imagemagick
           fi
           mkdir -p "$RES/drawable-nodpi" "$RES/mipmap-anydpi"
-          CHANNELS=$(identify -format '%[channels]' "$SOURCE")
-          # Prepare the foreground artwork.
-          if [[ "$CHANNELS" == *a* ]]; then
-            # Remove only transparent outer margins.
+
+          IS_OPAQUE=$(identify -format '%[opaque]' "$SOURCE" 2>/dev/null || echo "True")
+
+          if [ "$IS_OPAQUE" = "True" ]; then
+            # Opaque source: full-bleed foreground, background = corner color.
             convert "$SOURCE" \
               -auto-orient \
-              -channel RGBA \
-              -trim +repage \
-              +channel \
-              -resize '264x264' \
+              -resize '432x432^' \
               -gravity center \
-              -background none \
               -extent 432x432 \
               "$RES/drawable-nodpi/custom_launcher_foreground.png"
+            BG_HEX=$(convert "$SOURCE" -auto-orient -format '%[hex:p{0,0}]' info: 2>/dev/null || echo "FFFFFF")
           else
-            # Keep complete opaque artwork without distortion.
+            # Transparent source: composite logo onto white at 384px in 432px canvas.
             convert "$SOURCE" \
               -auto-orient \
-              -resize '432x432' \
+              -resize '384x384' \
               -gravity center \
-              -background none \
+              -background white \
               -extent 432x432 \
               "$RES/drawable-nodpi/custom_launcher_foreground.png"
+            BG_HEX="FFFFFF"
           fi
-          # Create a soft background using the uploaded artwork's own colors.
-          convert "$SOURCE" \
-            -auto-orient \
-            -resize '432x432^' \
-            -gravity center \
-            -extent 432x432 \
-            -blur 0x35 \
+
+          if [ -z "$BG_HEX" ]; then
+            BG_HEX="FFFFFF"
+          fi
+
+          convert -size 432x432 "xc:#$BG_HEX" \
             "$RES/drawable-nodpi/custom_launcher_background.png"
-          # Create adaptive launcher icon.
+
           cat > "$RES/mipmap-anydpi/ic_launcher.xml" <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -259,7 +253,8 @@ jobs:
               <foreground android:drawable="@drawable/custom_launcher_foreground" />
           </adaptive-icon>
           XML
-          # Generate legacy launcher icons for available screen densities.
+
+          # Legacy icons derived from the same foreground image.
           for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             DIR="$RES/mipmap-$density"
             [ -d "$DIR" ] || continue
@@ -270,53 +265,60 @@ jobs:
               xxhdpi) SIZE=144 ;;
               xxxhdpi) SIZE=192 ;;
             esac
-            convert "$SOURCE" \
-              -auto-orient \
+            convert "$RES/drawable-nodpi/custom_launcher_foreground.png" \
               -resize "${SIZE}x${SIZE}" \
-              -gravity center \
-              -background none \
-              -extent "${SIZE}x${SIZE}" \
               "$DIR/ic_launcher.png"
           done
-          echo "Custom manager icon generated."
-          
+
+          echo "Custom manager icon generated (opaque=$IS_OPAQUE, bg=#$BG_HEX)."
+
       - name: Add custom wallpaper and splash logo
-        
+        if: ${{ inputs.icon_path != '' }}
         env:
           ICON_PATH: ${{ inputs.icon_path }}
           WALLPAPER_PATH: ${{ inputs.wallpaper_path }}
         run: |
           set -e
-
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
           RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
           ICON_SOURCE="$GITHUB_WORKSPACE/$ICON_PATH"
-
           mkdir -p "$RES/drawable-nodpi"
-
           if [ ! -f "$ICON_SOURCE" ]; then
             echo "Icon file not found: $ICON_PATH"
             exit 1
           fi
 
-          convert "$ICON_SOURCE" \
-            -auto-orient \
-            -trim +repage \
-            -resize '288x288' \
-            -gravity center \
-            -background none \
-            -extent 432x432 \
-            "$RES/drawable-nodpi/custom_splash_logo.png"
+          IS_OPAQUE=$(identify -format '%[opaque]' "$ICON_SOURCE" 2>/dev/null || echo "True")
+          if [ "$IS_OPAQUE" = "True" ]; then
+            convert "$ICON_SOURCE" \
+              -auto-orient \
+              -resize '288x288' \
+              -gravity center \
+              -background none \
+              -extent 432x432 \
+              "$RES/drawable-nodpi/custom_splash_logo.png"
+          else
+            convert "$ICON_SOURCE" \
+              -auto-orient \
+              -trim +repage \
+              -resize '288x288' \
+              -gravity center \
+              -background none \
+              -extent 432x432 \
+              "$RES/drawable-nodpi/custom_splash_logo.png"
+          fi
 
           if [ -z "$WALLPAPER_PATH" ]; then
             echo "No custom wallpaper selected. Keeping default background."
           else
             WALLPAPER_SOURCE="$GITHUB_WORKSPACE/$WALLPAPER_PATH"
-
             if [ ! -f "$WALLPAPER_SOURCE" ]; then
               echo "Wallpaper file not found: $WALLPAPER_PATH"
               exit 1
             fi
-
             convert "$WALLPAPER_SOURCE" \
               -auto-orient \
               -resize '1080x1920^' \
@@ -326,6 +328,7 @@ jobs:
           fi
 
           echo "Custom splash logo and wallpaper prepared."
+
       - name: Write production signing key
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') || github.ref_type == 'tag' }}
         env:
