@@ -279,6 +279,53 @@ jobs:
               "$DIR/ic_launcher.png"
           done
           echo "Custom manager icon generated."
+          
+      - name: Add custom wallpaper and splash logo
+        
+        env:
+          ICON_PATH: ${{ inputs.icon_path }}
+          WALLPAPER_PATH: ${{ inputs.wallpaper_path }}
+        run: |
+          set -e
+
+          RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
+          ICON_SOURCE="$GITHUB_WORKSPACE/$ICON_PATH"
+
+          mkdir -p "$RES/drawable-nodpi"
+
+          if [ ! -f "$ICON_SOURCE" ]; then
+            echo "Icon file not found: $ICON_PATH"
+            exit 1
+          fi
+
+          convert "$ICON_SOURCE" \
+            -auto-orient \
+            -trim +repage \
+            -resize '288x288' \
+            -gravity center \
+            -background none \
+            -extent 432x432 \
+            "$RES/drawable-nodpi/custom_splash_logo.png"
+
+          if [ -z "$WALLPAPER_PATH" ]; then
+            echo "No custom wallpaper selected. Keeping default background."
+          else
+            WALLPAPER_SOURCE="$GITHUB_WORKSPACE/$WALLPAPER_PATH"
+
+            if [ ! -f "$WALLPAPER_SOURCE" ]; then
+              echo "Wallpaper file not found: $WALLPAPER_PATH"
+              exit 1
+            fi
+
+            convert "$WALLPAPER_SOURCE" \
+              -auto-orient \
+              -resize '1080x1920^' \
+              -gravity center \
+              -extent 1080x1920 \
+              "$RES/drawable-nodpi/custom_wallpaper.png"
+          fi
+
+          echo "Custom splash logo and wallpaper prepared."
       - name: Write production signing key
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') || github.ref_type == 'tag' }}
         env:
