@@ -3,7 +3,7 @@ name: Build Manager
 
 on:
   push:
-    branches: [ "main", "dev", "ci" ]
+    branches: ["main", "dev", "ci"]
     paths:
       - '.github/workflows/build-manager.yml'
       - '.github/workflows/build-lkm.yml'
@@ -21,7 +21,7 @@ on:
       - 'Cargo.toml'
 
   pull_request:
-    branches: [ "main", "dev" ]
+    branches: ["main", "dev"]
     paths:
       - '.github/workflows/build-manager.yml'
       - '.github/workflows/build-lkm.yml'
@@ -43,22 +43,12 @@ on:
       package_name:
         description: 'Manager package name'
         required: true
+        default: 'com.eltavine.duckdetector'
         type: string
       manager_name:
-        description: 'Manager app display name'
+        description: 'Manager display name'
         required: true
-        type: string
-      icon_path:
-        description: 'Repository path to your PNG icon'
-        required: true
-        type: string
-      expected_size:
-        description: 'Expected signing certificate size (hex)'
-        required: true
-        type: string
-      expected_hash:
-        description: 'Expected signing certificate SHA-256 hash'
-        required: true
+        default: 'Duck Detector'
         type: string
 
   workflow_call:
@@ -69,19 +59,20 @@ on:
       manager_name:
         required: false
         type: string
-      icon_path:
-        required: false
-        type: string
-      expected_size:
-        required: false
-        type: string
-      expected_hash:
-        required: false
-        type: string
+    secrets:
+      KEYSTORE:
+        required: true
+      KEY_ALIAS:
+        required: true
+      KEYSTORE_PASSWORD:
+        required: true
+      KEY_PASSWORD:
+        required: true
 
 jobs:
   generate-key:
     runs-on: ubuntu-latest
+
     outputs:
       expected_size: ${{ steps.extract.outputs.expected_size }}
       expected_hash: ${{ steps.extract.outputs.expected_hash }}
@@ -90,49 +81,78 @@ jobs:
       key_password: ${{ steps.gen.outputs.key_password }}
 
     steps:
-      - name: Generate temporary keystore
+      - name: Generate temporary PR keystore
         if: github.event_name == 'pull_request'
         id: gen
         run: |
           KEYSTORE_PASSWORD=$(openssl rand -hex 32)
           KEY_PASSWORD=$(openssl rand -hex 32)
+
           echo "keystore_password=$KEYSTORE_PASSWORD" >> "$GITHUB_OUTPUT"
           echo "key_password=$KEY_PASSWORD" >> "$GITHUB_OUTPUT"
+
           keytool -genkeypair \
             -alias pr-key \
-            -keyalg RSA -keysize 2048 \
+            -keyalg RSA \
+            -keysize 2048 \
             -validity 1 \
             -storepass "$KEYSTORE_PASSWORD" \
             -keypass "$KEY_PASSWORD" \
             -dname "CN=KernelSU PR Build" \
             -storetype JKS \
             -keystore pr-key.jks
+
           echo "keystore=$(base64 -w 0 pr-key.jks)" >> "$GITHUB_OUTPUT"
-      - name: Extract certificate hash and size
-        if: github.event_name == 'pull_request'
-        id: extract
+
+      - name: Extract production certificate
+        if: github.event_name != 'pull_request'
+        id: production
         env:
-          STORE_PASS: ${{ steps.gen.outputs.keystore_password }}
+          PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
+          PROD_ALIAS: ${{ secrets.KEY_ALIAS }}
+          PROD_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$PROD_KEYSTORE"
+          test -n "$PROD_ALIAS"
+          test -n "$PROD_PASSWORD"
+
+          echo "$PROD_KEYSTORE" | base64 -d > production-key.jks
+
+          keytool -exportcert \
+            -alias "$PROD_ALIAS" \
+            -keystore production-key.jks \
+            -storepass "$PROD_PASSWORD" \
+            -file manager-cert.der
+
+      - name: Extract PR certificate
+        if: github.event_name == 'pull_request'
         run: |
           keytool -exportcert \
             -alias pr-key \
             -keystore pr-key.jks \
-            -storepass "$STORE_PASS" \
-            -file pr-cert.der
-          SIZE_DEC=$(stat -c%s pr-cert.der)
+            -storepass "${{ steps.gen.outputs.keystore_password }}" \
+            -file manager-cert.der
+
+      - name: Calculate certificate size and hash
+        id: extract
+        run: |
+          SIZE_DEC=$(stat -c%s manager-cert.der)
           SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
+          HASH=$(sha256sum manager-cert.der | awk '{print $1}')
+
           echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
-          HASH=$(sha256sum pr-cert.der | awk '{print $1}')
           echo "expected_hash=$HASH" >> "$GITHUB_OUTPUT"
-          echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
-          echo "Certificate hash: $HASH"
+
+          echo "Certificate size: $SIZE_HEX"
+          echo "Certificate SHA-256: $HASH"
+
   build-lkm:
     needs: generate-key
     uses: ./.github/workflows/build-lkm.yml
     with:
-      package_name: ${{ inputs.package_name || '' }}
-      expected_size: ${{ inputs.expected_size || needs.generate-key.outputs.expected_size || '' }}
-      expected_hash: ${{ inputs.expected_hash || needs.generate-key.outputs.expected_hash || '' }}
+      package_name: ${{ inputs.package_name || 'com.eltavine.duckdetector' }}
+      expected_size: ${{ needs.generate-key.outputs.expected_size }}
+      expected_hash: ${{ needs.generate-key.outputs.expected_hash }}
     secrets: inherit
 
   build-ksuinit:
@@ -178,6 +198,7 @@ jobs:
     needs: [generate-key]
     if: always() && needs.generate-key.result == 'success'
     runs-on: ubuntu-latest
+
     defaults:
       run:
         working-directory: ./manager
@@ -188,121 +209,41 @@ jobs:
         with:
           fetch-depth: 0
 
-
-      
-      
-      - name: Apply custom manager icon
-        if: ${{ inputs.icon_path != '' }}
-        env:
-          ICON_PATH: ${{ inputs.icon_path }}
-        run: |
-          set -e
-          SOURCE="$GITHUB_WORKSPACE/$ICON_PATH"
-          RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
-          if [ ! -f "$SOURCE" ]; then
-            echo "Icon file not found: $ICON_PATH"
-            exit 1
-          fi
-          if [ "$(file --brief --mime-type "$SOURCE")" != "image/png" ]; then
-            echo "The icon must be a PNG file."
-            exit 1
-          fi
-          if ! command -v convert >/dev/null 2>&1 || ! command -v identify >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y imagemagick
-          fi
-          mkdir -p "$RES/drawable-nodpi" "$RES/mipmap-anydpi"
-          CHANNELS=$(identify -format '%[channels]' "$SOURCE")
-          # Prepare the foreground artwork.
-          if [[ "$CHANNELS" == *a* ]]; then
-            # Remove only transparent outer margins.
-            convert "$SOURCE" \
-              -auto-orient \
-              -channel RGBA \
-              -trim +repage \
-              +channel \
-              -resize '264x264' \
-              -gravity center \
-              -background none \
-              -extent 432x432 \
-              "$RES/drawable-nodpi/custom_launcher_foreground.png"
-          else
-            # Keep complete opaque artwork without distortion.
-            convert "$SOURCE" \
-              -auto-orient \
-              -resize '432x432' \
-              -gravity center \
-              -background none \
-              -extent 432x432 \
-              "$RES/drawable-nodpi/custom_launcher_foreground.png"
-          fi
-          # Create a soft background using the uploaded artwork's own colors.
-          convert "$SOURCE" \
-            -auto-orient \
-            -resize '432x432^' \
-            -gravity center \
-            -extent 432x432 \
-            -blur 0x35 \
-            "$RES/drawable-nodpi/custom_launcher_background.png"
-          # Create adaptive launcher icon.
-          cat > "$RES/mipmap-anydpi/ic_launcher.xml" <<'XML'
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@drawable/custom_launcher_background" />
-              <foreground android:drawable="@drawable/custom_launcher_foreground" />
-          </adaptive-icon>
-          XML
-          # Generate legacy launcher icons for available screen densities.
-          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-            DIR="$RES/mipmap-$density"
-            [ -d "$DIR" ] || continue
-            case "$density" in
-              mdpi) SIZE=48 ;;
-              hdpi) SIZE=72 ;;
-              xhdpi) SIZE=96 ;;
-              xxhdpi) SIZE=144 ;;
-              xxxhdpi) SIZE=192 ;;
-            esac
-            convert "$SOURCE" \
-              -auto-orient \
-              -resize "${SIZE}x${SIZE}" \
-              -gravity center \
-              -background none \
-              -extent "${SIZE}x${SIZE}" \
-              "$DIR/ic_launcher.png"
-          done
-          echo "Custom manager icon generated."
-      - name: Write production signing key
-        if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') || github.ref_type == 'tag' }}
+      - name: Write production signing configuration
+        if: github.event_name != 'pull_request'
         env:
           PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
-          PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          PROD_ALIAS: ${{ secrets.KEY_ALIAS }}
+          PROD_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           PROD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$PROD_KEYSTORE" ]; then
-            {
-              echo "KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD"
-              echo "KEY_ALIAS=$PROD_KEY_ALIAS"
-              echo "KEY_PASSWORD=$PROD_KEY_PASSWORD"
-              echo "KEYSTORE_FILE=key.jks"
-            } >> gradle.properties
-            echo "$PROD_KEYSTORE" | base64 -d > key.jks
-          fi
-      - name: Write PR key
+          test -n "$PROD_KEYSTORE"
+
+          echo "$PROD_KEYSTORE" | base64 -d > key.jks
+
+          {
+            echo "KEYSTORE_PASSWORD=$PROD_STORE_PASSWORD"
+            echo "KEY_ALIAS=$PROD_ALIAS"
+            echo "KEY_PASSWORD=$PROD_KEY_PASSWORD"
+            echo "KEYSTORE_FILE=key.jks"
+          } >> gradle.properties
+
+      - name: Write PR signing configuration
         if: github.event_name == 'pull_request'
         env:
           PR_KEYSTORE: ${{ needs.generate-key.outputs.keystore }}
-          PR_KEYSTORE_PASSWORD: ${{ needs.generate-key.outputs.keystore_password }}
+          PR_STORE_PASSWORD: ${{ needs.generate-key.outputs.keystore_password }}
           PR_KEY_PASSWORD: ${{ needs.generate-key.outputs.key_password }}
         run: |
           echo "$PR_KEYSTORE" | base64 -d > pr-key.jks
+
           {
-            echo "KEYSTORE_PASSWORD=$PR_KEYSTORE_PASSWORD"
+            echo "KEYSTORE_PASSWORD=$PR_STORE_PASSWORD"
             echo "KEY_ALIAS=pr-key"
             echo "KEY_PASSWORD=$PR_KEY_PASSWORD"
             echo "KEYSTORE_FILE=pr-key.jks"
           } >> gradle.properties
+
       - name: Setup Java
         uses: actions/setup-java@v6
         with:
@@ -312,32 +253,25 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build with Gradle
+      - name: Build branded Manager
         env:
-          MANAGER_PACKAGE_NAME: ${{ inputs.package_name }}
-          MANAGER_NAME: ${{ inputs.manager_name }}
+          MANAGER_PACKAGE_NAME: ${{ inputs.package_name || 'com.eltavine.duckdetector' }}
+          MANAGER_NAME: ${{ inputs.manager_name || 'Duck Detector' }}
         run: |
-          GRADLE_ARGS=()
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            GRADLE_ARGS+=("-PIS_PR_BUILD=true")
-          else
-            if [ -n "$MANAGER_PACKAGE_NAME" ]; then
-              GRADLE_ARGS+=("-PKSU_PACKAGE_NAME=$MANAGER_PACKAGE_NAME")
-            fi
-            if [ -n "$MANAGER_NAME" ]; then
-              GRADLE_ARGS+=("-PKSU_NAME=$MANAGER_NAME")
-            fi
-          fi
-          ./gradlew clean assembleRelease "${GRADLE_ARGS[@]}"
-      - name: Upload build artifact
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+          ./gradlew clean assembleRelease \
+            "-PKSU_PACKAGE_NAME=$MANAGER_PACKAGE_NAME" \
+            "-PKSU_NAME=$MANAGER_NAME" \
+            ${{ github.event_name == 'pull_request' && '-PIS_PR_BUILD=true' || '' }}
+
+      - name: Upload Gradle Manager
+        if: github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag'
         uses: actions/upload-artifact@v7
         with:
           name: manager-gradle
           path: manager/app/build/outputs/apk/release/*.apk
 
       - name: Upload mappings
-        if: ${{ (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+        if: (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag'
         uses: actions/upload-artifact@v7
         with:
           name: mappings
@@ -354,21 +288,24 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup need_upload
+      - name: Setup upload flag
         id: need_upload
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
-          if [ -n "${{ secrets.BOT_TOKEN }}" ]; then
+          if [ -n "$BOT_TOKEN" ]; then
             echo "UPLOAD=true" >> "$GITHUB_OUTPUT"
           else
             echo "UPLOAD=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Download gradle manager artifact
+
+      - name: Download Gradle Manager
         uses: actions/download-artifact@v8
         with:
           name: manager-gradle
           path: artifacts/manager-gradle
 
-      - name: Download arm64 ksud
+      - name: Download ARM64 ksud
         uses: actions/download-artifact@v8
         with:
           name: ksud-aarch64-linux-android
@@ -386,51 +323,58 @@ jobs:
           name: ksud-riscv64-linux-android
           path: artifacts/ksud-riscv64-linux-android
 
-      - name: Place manager apk and ksud artifacts
+      - name: Place Manager and ksud files
         run: |
           mkdir -p manager/app/build/outputs/apk/release
+
           APK=$(find artifacts/manager-gradle -type f -name "*.apk" | head -n 1)
           test -n "$APK"
           cp -f "$APK" manager/app/build/outputs/apk/release/
+
           mkdir -p target/aarch64-linux-android/release
           mkdir -p target/x86_64-linux-android/release
           mkdir -p target/riscv64-linux-android/release
+
           ARM64_KSUD=$(find artifacts/ksud-aarch64-linux-android -type f -name ksud | head -n 1)
           X86_64_KSUD=$(find artifacts/ksud-x86_64-linux-android -type f -name ksud | head -n 1)
           RISCV64_KSUD=$(find artifacts/ksud-riscv64-linux-android -type f -name ksud | head -n 1)
+
           test -n "$ARM64_KSUD"
           test -n "$X86_64_KSUD"
           test -n "$RISCV64_KSUD"
-          cp -f "$ARM64_KSUD" target/aarch64-linux-android/release/ksud
-          cp -f "$X86_64_KSUD" target/x86_64-linux-android/release/ksud
-          cp -f "$RISCV64_KSUD" target/riscv64-linux-android/release/ksud
+
+          cp "$ARM64_KSUD" target/aarch64-linux-android/release/ksud
+          cp "$X86_64_KSUD" target/x86_64-linux-android/release/ksud
+          cp "$RISCV64_KSUD" target/riscv64-linux-android/release/ksud
+
       - name: Prepare signing inputs
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+        if: github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag'
         env:
           PR_KEYSTORE: ${{ needs.generate-key.outputs.keystore }}
-          PR_KEYSTORE_PASSWORD: ${{ needs.generate-key.outputs.keystore_password }}
+          PR_STORE_PASSWORD: ${{ needs.generate-key.outputs.keystore_password }}
           PR_KEY_PASSWORD: ${{ needs.generate-key.outputs.key_password }}
           PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
-          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          PROD_ALIAS: ${{ secrets.KEY_ALIAS }}
+          PROD_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           PROD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "$PR_KEYSTORE" | base64 -d > pr-key.jks
             echo "SIGN_KEYSTORE_FILE=pr-key.jks" >> "$GITHUB_ENV"
             echo "SIGN_KEY_ALIAS=pr-key" >> "$GITHUB_ENV"
-            echo "SIGN_KEYSTORE_PASSWORD=$PR_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGN_KEYSTORE_PASSWORD=$PR_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "SIGN_KEY_PASSWORD=$PR_KEY_PASSWORD" >> "$GITHUB_ENV"
           else
             test -n "$PROD_KEYSTORE"
             echo "$PROD_KEYSTORE" | base64 -d > key.jks
             echo "SIGN_KEYSTORE_FILE=key.jks" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_ALIAS=$PROD_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "SIGN_KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_ALIAS=$PROD_ALIAS" >> "$GITHUB_ENV"
+            echo "SIGN_KEYSTORE_PASSWORD=$PROD_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "SIGN_KEY_PASSWORD=$PROD_KEY_PASSWORD" >> "$GITHUB_ENV"
           fi
-      - name: Repack and resign
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+
+      - name: Repack and sign Manager
+        if: github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag'
         run: |
           python3 repack_apk.py repack \
             -b release \
@@ -443,27 +387,24 @@ jobs:
             -P "$SIGN_KEYSTORE_PASSWORD" \
             -S "$SIGN_KEY_PASSWORD" \
             --strip
-      - name: Upload build artifact
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
+
+      - name: Upload final Manager artifact
+        if: github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag'
         uses: actions/upload-artifact@v7
         with:
           name: manager
           path: dist/*.apk
 
-      - name: Upload to telegram
+      - name: Upload to Telegram
         if: github.event_name != 'pull_request' && steps.need_upload.outputs.UPLOAD == 'true'
         env:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           MESSAGE_THREAD_ID: ${{ secrets.MESSAGE_THREAD_ID }}
-          GITHUB_EVENT: ${{ toJson(github.event) }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          TITLE: Manager
-          BRANCH: ${{ github.ref_name }}
         run: |
-          if [ -n "${{ secrets.BOT_TOKEN }}" ]; then
-            export VERSION=$(git rev-list --count HEAD)
-            APK=$(find ./dist -name "*.apk")
-            pip3 install telethon
-            python3 $GITHUB_WORKSPACE/scripts/ksubot.py $APK
-          fi
+          export VERSION=$(git rev-list --count HEAD)
+          APK=$(find ./dist -name "*.apk" | head -n 1)
+          test -n "$APK"
+          pip3 install telethon
+          python3 "$GITHUB_WORKSPACE/scripts/ksubot.py" "$APK"
