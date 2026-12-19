@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
@@ -42,12 +44,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -299,23 +305,36 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    when (uiMode) {
-                        UiMode.Material -> androidx.compose.material3.Scaffold(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ) {
-                            IntentDispatcher(intentChannel = intentChannel)
-                            navDisplay()
+                    val wallpaperPainter = rememberWallpaperPainter()
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (wallpaperPainter != null) {
+                            Image(
+                                painter = wallpaperPainter,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
+                        when (uiMode) {
+                            UiMode.Material -> androidx.compose.material3.Scaffold(
+                                containerColor = if (wallpaperPainter != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer
+                            ) {
+                                IntentDispatcher(intentChannel = intentChannel)
+                                navDisplay()
+                            }
 
-                        UiMode.Miuix -> {
-                            val pageBackdrop = rememberBlurBackdrop(uiState.enableBlur)
-                            Scaffold {
-                                CompositionLocalProvider(LocalPageBackdrop provides pageBackdrop) {
-                                    GlassModalFocusHost(activeDestination = navigator.current()) {
-                                        IntentDispatcher(intentChannel = intentChannel)
-                                        GlassMenuHost {
-                                            Box(Modifier.then(if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier)) {
-                                                navDisplay()
+                            UiMode.Miuix -> {
+                                val pageBackdrop = rememberBlurBackdrop(uiState.enableBlur)
+                                Scaffold(
+                                    containerColor = if (wallpaperPainter != null) Color.Transparent else MiuixTheme.colorScheme.surface
+                                ) {
+                                    CompositionLocalProvider(LocalPageBackdrop provides pageBackdrop) {
+                                        GlassModalFocusHost(activeDestination = navigator.current()) {
+                                            IntentDispatcher(intentChannel = intentChannel)
+                                            GlassMenuHost {
+                                                Box(Modifier.then(if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier)) {
+                                                    navDisplay()
+                                                }
                                             }
                                         }
                                     }
@@ -338,6 +357,15 @@ class MainActivity : ComponentActivity() {
 
 val LocalMainPagerState = staticCompositionLocalOf<MainPagerState> { error("LocalMainPagerState not provided") }
 
+@Composable
+private fun rememberWallpaperPainter(): Painter? {
+    val context = LocalContext.current
+    val resId = remember {
+        context.resources.getIdentifier("custom_wallpaper", "drawable", context.packageName)
+    }
+    return if (resId != 0) painterResource(id = resId) else null
+}
+
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
 @Composable
 fun MainScreen(
@@ -352,6 +380,7 @@ fun MainScreen(
     val useNavigationRail = useNavigationRail(enableFloatingBottomBar)
     val uiMode = LocalUiMode.current
     val isFullFeatured = Natives.isFullFeatured()
+    val wallpaperPainter = rememberWallpaperPainter()
     val glassRailState = if (useNavigationRail && uiMode == UiMode.Miuix && isFullFeatured) {
         rememberMiuixNavigationRailState()
     } else {
@@ -502,7 +531,7 @@ fun MainScreen(
 
             when (uiMode) {
                 UiMode.Material -> androidx.compose.material3.Scaffold(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                    containerColor = if (wallpaperPainter != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer
                 ) {
                     Row {
                         if (materialRailState != null) {
@@ -518,7 +547,10 @@ fun MainScreen(
                     }
                 }
 
-                UiMode.Miuix -> Scaffold(popupHost = {}) { _ ->
+                UiMode.Miuix -> Scaffold(
+                    popupHost = {},
+                    containerColor = if (wallpaperPainter != null) Color.Transparent else MiuixTheme.colorScheme.surface
+                ) { _ ->
                     if (glassRailState != null) {
                         NavigationRailMiuix(navigationBadge, glassRailState) { pagerContent(navBarBottomPadding) }
                     } else {
@@ -543,12 +575,16 @@ fun MainScreen(
             when (uiMode) {
                 UiMode.Material -> androidx.compose.material3.Scaffold(
                     bottomBar = bottomBar,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                    containerColor = if (wallpaperPainter != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer
                 ) { innerPadding ->
                     pagerContent(innerPadding.calculateBottomPadding())
                 }
 
-                UiMode.Miuix -> Scaffold(bottomBar = bottomBar, popupHost = {}) { innerPadding ->
+                UiMode.Miuix -> Scaffold(
+                    bottomBar = bottomBar,
+                    popupHost = {},
+                    containerColor = if (wallpaperPainter != null) Color.Transparent else MiuixTheme.colorScheme.surface
+                ) { innerPadding ->
                     pagerContent(innerPadding.calculateBottomPadding())
                 }
             }
