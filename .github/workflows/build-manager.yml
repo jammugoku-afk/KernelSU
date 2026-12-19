@@ -52,6 +52,10 @@ on:
         description: 'Repository path to your PNG icon'
         required: true
         type: string
+      wallpaper_path:
+        description: 'Repository path to your wallpaper image (optional)'
+        required: false
+        type: string
       expected_size:
         description: 'Expected signing certificate size (hex)'
         required: true
@@ -70,6 +74,9 @@ on:
         required: false
         type: string
       icon_path:
+        required: false
+        type: string
+      wallpaper_path:
         required: false
         type: string
       expected_size:
