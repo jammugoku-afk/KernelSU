@@ -8,7 +8,6 @@ on:
       - '.github/workflows/build-lkm.yml'
       - '.github/workflows/ddk-lkm.yml'
       - '.github/workflows/ksud.yml'
-      - '.github/workflows/ksud-extra.yml'
       - '.github/workflows/ksuinit.yml'
       - '.github/scripts/setup-rust-build.sh'
       - '.github/riscv64-cargo.toml'
@@ -26,7 +25,6 @@ on:
       - '.github/workflows/build-lkm.yml'
       - '.github/workflows/ddk-lkm.yml'
       - '.github/workflows/ksud.yml'
-      - '.github/workflows/ksud-extra.yml'
       - '.github/workflows/ksuinit.yml'
       - '.github/scripts/setup-rust-build.sh'
       - '.github/riscv64-cargo.toml'
@@ -56,18 +54,18 @@ on:
         required: false
         type: string
       expected_size:
-        description: 'Expected signing certificate size (hex)'
-        required: true
+        description: 'Optional — override auto-generated cert size'
+        required: false
         type: string
       expected_hash:
-        description: 'Expected signing certificate SHA-256 hash'
-        required: true
+        description: 'Optional — override auto-generated cert hash'
+        required: false
         type: string
       require_activation:
         description: 'Require activation key (true/false). Default false.'
         required: false
         type: string
-        default: 'false'  
+        default: 'false'
 
   workflow_call:
     inputs:
@@ -104,8 +102,7 @@ jobs:
       key_password: ${{ steps.gen.outputs.key_password }}
 
     steps:
-      - name: Generate temporary keystore
-        if: github.event_name == 'pull_request'
+      - name: Generate fresh keystore
         id: gen
         run: |
           KEYSTORE_PASSWORD=$(openssl rand -hex 32)
@@ -113,33 +110,33 @@ jobs:
           echo "keystore_password=$KEYSTORE_PASSWORD" >> "$GITHUB_OUTPUT"
           echo "key_password=$KEY_PASSWORD" >> "$GITHUB_OUTPUT"
           keytool -genkeypair \
-            -alias pr-key \
+            -alias manager \
             -keyalg RSA -keysize 2048 \
-            -validity 1 \
+            -validity 10000 \
             -storepass "$KEYSTORE_PASSWORD" \
             -keypass "$KEY_PASSWORD" \
-            -dname "CN=KernelSU PR Build" \
+            -dname "CN=KernelSU Manager ${{ github.run_number }}" \
             -storetype JKS \
-            -keystore pr-key.jks
-          echo "keystore=$(base64 -w 0 pr-key.jks)" >> "$GITHUB_OUTPUT"
+            -keystore manager-key.jks
+          echo "keystore=$(base64 -w 0 manager-key.jks)" >> "$GITHUB_OUTPUT"
       - name: Extract certificate hash and size
-        if: github.event_name == 'pull_request'
         id: extract
         env:
           STORE_PASS: ${{ steps.gen.outputs.keystore_password }}
         run: |
           keytool -exportcert \
-            -alias pr-key \
-            -keystore pr-key.jks \
+            -alias manager \
+            -keystore manager-key.jks \
             -storepass "$STORE_PASS" \
-            -file pr-cert.der
-          SIZE_DEC=$(stat -c%s pr-cert.der)
+            -file manager-cert.der
+          SIZE_DEC=$(stat -c%s manager-cert.der)
           SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
           echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
-          HASH=$(sha256sum pr-cert.der | awk '{print $1}')
+          HASH=$(sha256sum manager-cert.der | awk '{print $1}')
           echo "expected_hash=$HASH" >> "$GITHUB_OUTPUT"
           echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
           echo "Certificate hash: $HASH"
+
   build-lkm:
     needs: generate-key
     uses: ./.github/workflows/build-lkm.yml
@@ -158,8 +155,6 @@ jobs:
       matrix:
         include:
           - target: aarch64-linux-android
-          - target: x86_64-linux-android
-          - target: riscv64-linux-android
     uses: ./.github/workflows/ksud.yml
     with:
       target: ${{ matrix.target }}
@@ -205,7 +200,6 @@ jobs:
           IS_OPAQUE=$(identify -format '%[opaque]' "$SOURCE" 2>/dev/null || echo "True")
 
           if [ "$IS_OPAQUE" = "True" ]; then
-            # Opaque source: full-bleed foreground, background = corner color.
             convert "$SOURCE" \
               -auto-orient \
               -resize '432x432^' \
@@ -214,7 +208,6 @@ jobs:
               "$RES/drawable-nodpi/custom_launcher_foreground.png"
             BG_HEX=$(convert "$SOURCE" -auto-orient -format '%[hex:p{0,0}]' info: 2>/dev/null || echo "FFFFFF")
           else
-            # Transparent source: composite logo onto white at 384px in 432px canvas.
             convert "$SOURCE" \
               -auto-orient \
               -resize '384x384' \
@@ -240,7 +233,6 @@ jobs:
           </adaptive-icon>
           XML
 
-          # Legacy icons derived from the same foreground image.
           for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             DIR="$RES/mipmap-$density"
             [ -d "$DIR" ] || continue
@@ -257,6 +249,7 @@ jobs:
           done
 
           echo "Custom manager icon generated (opaque=$IS_OPAQUE, bg=#$BG_HEX)."
+
       - name: Add custom wallpaper and splash logo
         env:
           ICON_PATH: ${{ inputs.icon_path }}
@@ -323,37 +316,7 @@ jobs:
           fi
 
           echo "Custom splash logo and wallpaper prepared."
-      - name: Write production signing key
-        if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') || github.ref_type == 'tag' }}
-        env:
-          PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
-          PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          PROD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$PROD_KEYSTORE" ]; then
-            {
-              echo "KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD"
-              echo "KEY_ALIAS=$PROD_KEY_ALIAS"
-              echo "KEY_PASSWORD=$PROD_KEY_PASSWORD"
-              echo "KEYSTORE_FILE=key.jks"
-            } >> gradle.properties
-            echo "$PROD_KEYSTORE" | base64 -d > key.jks
-          fi
-      - name: Write PR key
-        if: github.event_name == 'pull_request'
-        env:
-          PR_KEYSTORE: ${{ needs.generate-key.outputs.keystore }}
-          PR_KEYSTORE_PASSWORD: ${{ needs.generate-key.outputs.keystore_password }}
-          PR_KEY_PASSWORD: ${{ needs.generate-key.outputs.key_password }}
-        run: |
-          echo "$PR_KEYSTORE" | base64 -d > pr-key.jks
-          {
-            echo "KEYSTORE_PASSWORD=$PR_KEYSTORE_PASSWORD"
-            echo "KEY_ALIAS=pr-key"
-            echo "KEY_PASSWORD=$PR_KEY_PASSWORD"
-            echo "KEYSTORE_FILE=pr-key.jks"
-          } >> gradle.properties
+
       - name: Setup Java
         uses: actions/setup-java@v6
         with:
@@ -384,20 +347,13 @@ jobs:
             GRADLE_ARGS+=("-PREQUIRE_ACTIVATION=$REQUIRE_ACTIVATION")
           fi
           ./gradlew clean assembleRelease "${GRADLE_ARGS[@]}"
-          
+
       - name: Upload build artifact
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         uses: actions/upload-artifact@v7
         with:
           name: manager-gradle
           path: manager/app/build/outputs/apk/release/*.apk
-
-      - name: Upload mappings
-        if: ${{ (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: mappings
-          path: manager/app/build/outputs/mapping/release/
 
   repack-manager:
     needs: [build-manager, build-ksud, generate-key]
@@ -418,6 +374,7 @@ jobs:
           else
             echo "UPLOAD=false" >> "$GITHUB_OUTPUT"
           fi
+
       - name: Download gradle manager artifact
         uses: actions/download-artifact@v8
         with:
@@ -430,18 +387,6 @@ jobs:
           name: ksud-aarch64-linux-android
           path: artifacts/ksud-aarch64-linux-android
 
-      - name: Download x86_64 ksud
-        uses: actions/download-artifact@v8
-        with:
-          name: ksud-x86_64-linux-android
-          path: artifacts/ksud-x86_64-linux-android
-
-      - name: Download RISC-V ksud
-        uses: actions/download-artifact@v8
-        with:
-          name: ksud-riscv64-linux-android
-          path: artifacts/ksud-riscv64-linux-android
-
       - name: Place manager apk and ksud artifacts
         run: |
           mkdir -p manager/app/build/outputs/apk/release
@@ -449,42 +394,22 @@ jobs:
           test -n "$APK"
           cp -f "$APK" manager/app/build/outputs/apk/release/
           mkdir -p target/aarch64-linux-android/release
-          mkdir -p target/x86_64-linux-android/release
-          mkdir -p target/riscv64-linux-android/release
           ARM64_KSUD=$(find artifacts/ksud-aarch64-linux-android -type f -name ksud | head -n 1)
-          X86_64_KSUD=$(find artifacts/ksud-x86_64-linux-android -type f -name ksud | head -n 1)
-          RISCV64_KSUD=$(find artifacts/ksud-riscv64-linux-android -type f -name ksud | head -n 1)
           test -n "$ARM64_KSUD"
-          test -n "$X86_64_KSUD"
-          test -n "$RISCV64_KSUD"
           cp -f "$ARM64_KSUD" target/aarch64-linux-android/release/ksud
-          cp -f "$X86_64_KSUD" target/x86_64-linux-android/release/ksud
-          cp -f "$RISCV64_KSUD" target/riscv64-linux-android/release/ksud
+
       - name: Prepare signing inputs
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         env:
-          PR_KEYSTORE: ${{ needs.generate-key.outputs.keystore }}
-          PR_KEYSTORE_PASSWORD: ${{ needs.generate-key.outputs.keystore_password }}
-          PR_KEY_PASSWORD: ${{ needs.generate-key.outputs.key_password }}
-          PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
-          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          PROD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GEN_KEYSTORE: ${{ needs.generate-key.outputs.keystore }}
+          GEN_KEYSTORE_PASSWORD: ${{ needs.generate-key.outputs.keystore_password }}
+          GEN_KEY_PASSWORD: ${{ needs.generate-key.outputs.key_password }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "$PR_KEYSTORE" | base64 -d > pr-key.jks
-            echo "SIGN_KEYSTORE_FILE=pr-key.jks" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_ALIAS=pr-key" >> "$GITHUB_ENV"
-            echo "SIGN_KEYSTORE_PASSWORD=$PR_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_PASSWORD=$PR_KEY_PASSWORD" >> "$GITHUB_ENV"
-          else
-            test -n "$PROD_KEYSTORE"
-            echo "$PROD_KEYSTORE" | base64 -d > key.jks
-            echo "SIGN_KEYSTORE_FILE=key.jks" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_ALIAS=$PROD_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "SIGN_KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_PASSWORD=$PROD_KEY_PASSWORD" >> "$GITHUB_ENV"
-          fi
+          echo "$GEN_KEYSTORE" | base64 -d > manager-key.jks
+          echo "SIGN_KEYSTORE_FILE=manager-key.jks" >> "$GITHUB_ENV"
+          echo "SIGN_KEY_ALIAS=manager" >> "$GITHUB_ENV"
+          echo "SIGN_KEYSTORE_PASSWORD=$GEN_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "SIGN_KEY_PASSWORD=$GEN_KEY_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Repack and resign
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         run: |
@@ -492,13 +417,12 @@ jobs:
             -b release \
             -t release \
             -a arm64-v8a \
-            -a x86_64 \
-            -a riscv64 \
             -K "$SIGN_KEYSTORE_FILE" \
             -A "$SIGN_KEY_ALIAS" \
             -P "$SIGN_KEYSTORE_PASSWORD" \
             -S "$SIGN_KEY_PASSWORD" \
             --strip
+
       - name: Upload build artifact
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         uses: actions/upload-artifact@v7
