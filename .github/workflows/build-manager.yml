@@ -63,6 +63,11 @@ on:
         description: 'Expected signing certificate SHA-256 hash'
         required: true
         type: string
+      require_activation:
+        description: 'Require activation key (true/false). Default false.'
+        required: false
+        type: string
+        default: 'false'  
 
   workflow_call:
     inputs:
@@ -82,6 +87,9 @@ on:
         required: false
         type: string
       expected_hash:
+        required: false
+        type: string
+      require_activation:
         required: false
         type: string
 
