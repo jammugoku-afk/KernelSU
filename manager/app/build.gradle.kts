@@ -150,6 +150,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("boolean", "IS_PR_BUILD", isPrBuild.toString())
+        buildConfigField("boolean", "REQUIRE_ACTIVATION", (project.findProperty("REQUIRE_ACTIVATION") as String? ?: "false"))
         resValue("string", "app_name", managerName)
 
         externalNativeBuild {
