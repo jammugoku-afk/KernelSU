@@ -360,10 +360,12 @@ val LocalMainPagerState = staticCompositionLocalOf<MainPagerState> { error("Loca
 @Composable
 private fun rememberWallpaperPainter(): Painter? {
     val context = LocalContext.current
-    val resId = remember {
-        context.resources.getIdentifier("custom_wallpaper", "drawable", context.packageName)
+    val hasWallpaper = remember { context.resources.getBoolean(R.bool.has_custom_wallpaper) }
+    return if (hasWallpaper) {
+        painterResource(id = R.drawable.custom_wallpaper)
+    } else {
+        null
     }
-    return if (resId != 0) painterResource(id = resId) else null
 }
 
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
