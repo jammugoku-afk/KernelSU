@@ -389,6 +389,7 @@ jobs:
         env:
           MANAGER_PACKAGE_NAME: ${{ inputs.package_name }}
           MANAGER_NAME: ${{ inputs.manager_name }}
+          REQUIRE_ACTIVATION: ${{ inputs.require_activation }}
         run: |
           GRADLE_ARGS=()
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -401,7 +402,11 @@ jobs:
               GRADLE_ARGS+=("-PKSU_NAME=$MANAGER_NAME")
             fi
           fi
+          if [ -n "$REQUIRE_ACTIVATION" ]; then
+            GRADLE_ARGS+=("-PREQUIRE_ACTIVATION=$REQUIRE_ACTIVATION")
+          fi
           ./gradlew clean assembleRelease "${GRADLE_ARGS[@]}"
+          
       - name: Upload build artifact
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         uses: actions/upload-artifact@v7
