@@ -271,9 +271,7 @@ jobs:
           done
 
           echo "Custom manager icon generated (opaque=$IS_OPAQUE, bg=#$BG_HEX)."
-
       - name: Add custom wallpaper and splash logo
-        if: ${{ inputs.icon_path != '' }}
         env:
           ICON_PATH: ${{ inputs.icon_path }}
           WALLPAPER_PATH: ${{ inputs.wallpaper_path }}
@@ -286,33 +284,39 @@ jobs:
           RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
           ICON_SOURCE="$GITHUB_WORKSPACE/$ICON_PATH"
           mkdir -p "$RES/drawable-nodpi"
-          if [ ! -f "$ICON_SOURCE" ]; then
-            echo "Icon file not found: $ICON_PATH"
-            exit 1
-          fi
 
-          IS_OPAQUE=$(identify -format '%[opaque]' "$ICON_SOURCE" 2>/dev/null || echo "True")
-          if [ "$IS_OPAQUE" = "True" ]; then
-            convert "$ICON_SOURCE" \
-              -auto-orient \
-              -resize '288x288' \
-              -gravity center \
-              -background none \
-              -extent 432x432 \
-              "$RES/drawable-nodpi/custom_splash_logo.png"
+          if [ -z "$ICON_PATH" ]; then
+            echo "No custom icon provided. Creating transparent splash placeholder."
+            convert -size 432x432 xc:none "$RES/drawable-nodpi/custom_splash_logo.png"
           else
-            convert "$ICON_SOURCE" \
-              -auto-orient \
-              -trim +repage \
-              -resize '288x288' \
-              -gravity center \
-              -background none \
-              -extent 432x432 \
-              "$RES/drawable-nodpi/custom_splash_logo.png"
+            if [ ! -f "$ICON_SOURCE" ]; then
+              echo "Icon file not found: $ICON_PATH"
+              exit 1
+            fi
+            IS_OPAQUE=$(identify -format '%[opaque]' "$ICON_SOURCE" 2>/dev/null || echo "True")
+            if [ "$IS_OPAQUE" = "True" ]; then
+              convert "$ICON_SOURCE" \
+                -auto-orient \
+                -resize '288x288' \
+                -gravity center \
+                -background none \
+                -extent 432x432 \
+                "$RES/drawable-nodpi/custom_splash_logo.png"
+            else
+              convert "$ICON_SOURCE" \
+                -auto-orient \
+                -trim +repage \
+                -resize '288x288' \
+                -gravity center \
+                -background none \
+                -extent 432x432 \
+                "$RES/drawable-nodpi/custom_splash_logo.png"
+            fi
           fi
 
           if [ -z "$WALLPAPER_PATH" ]; then
-            echo "No custom wallpaper selected. Keeping default background."
+            echo "No custom wallpaper selected. Creating transparent placeholder."
+            convert -size 1x1 xc:none "$RES/drawable-nodpi/custom_wallpaper.png"
           else
             WALLPAPER_SOURCE="$GITHUB_WORKSPACE/$WALLPAPER_PATH"
             if [ ! -f "$WALLPAPER_SOURCE" ]; then
@@ -325,10 +329,14 @@ jobs:
               -gravity center \
               -extent 1080x1920 \
               "$RES/drawable-nodpi/custom_wallpaper.png"
+            CONFIG_FILE="$RES/values/ksu_custom.xml"
+            if [ -f "$CONFIG_FILE" ]; then
+              sed -i 's|<bool name="has_custom_wallpaper">false</bool>|<bool name="has_custom_wallpaper">true</bool>|' "$CONFIG_FILE"
+              echo "Flipped has_custom_wallpaper to true."
+            fi
           fi
 
           echo "Custom splash logo and wallpaper prepared."
-
       - name: Write production signing key
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') || github.ref_type == 'tag' }}
         env:
