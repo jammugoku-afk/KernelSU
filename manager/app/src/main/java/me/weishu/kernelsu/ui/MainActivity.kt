@@ -352,6 +352,10 @@ class MainActivity : ComponentActivity() {
                 } else {
                     themeContent()
                 }
+                SideEffect {
+                    contentReady = true
+                }
+                    
             }
         }
     }
